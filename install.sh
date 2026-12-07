@@ -532,6 +532,7 @@ load_state() {
     RT_PREV_BINARY=$(state_get PREV_BINARY)
     if [ -r "$RT_CONF" ]; then
         RT_LISTEN_STATE=$(conf_read_key listen)
+        # 配置缺失 listen 时才兜底；正常安装由 pick_port 随机生成并写入配置。
         RT_LISTEN_STATE=${RT_LISTEN_STATE:-:8443}
         RT_PORT_STATE=$(port_from_listen "$RT_LISTEN_STATE")
     fi
@@ -2955,6 +2956,7 @@ apply_sudo_state() {
     conf_set_key allow_sudo "$_rt_as_value"
     case "$_rt_as_value" in true|TRUE|True|1) RT_ALLOW_SUDO_STATE=1 ;; *) RT_ALLOW_SUDO_STATE=0 ;; esac
     RT_LISTEN_STATE=$(conf_read_key listen)
+    # 兜底值仅用于配置异常缺失 listen 的情况；正常路径由 pick_port 随机生成。
     RT_LISTEN_STATE=${RT_LISTEN_STATE:-:8443}
     RT_PORT_STATE=$(port_from_listen "$RT_LISTEN_STATE")
     RT_WS_PATH_STATE=$(conf_read_key ws_path)

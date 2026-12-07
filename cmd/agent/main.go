@@ -287,7 +287,7 @@ func main() {
 func runMain() int {
 	configPath := flag.String("config", "", "配置文件路径（默认 ~/.rtctl/agent.conf，兼容 exe 同目录和当前目录）")
 	initMode := flag.Bool("init", false, "生成 agent.conf（含随机 token）并打印连接信息后退出")
-	listen := flag.String("listen", "", "监听地址（如 :8443；缺省取配置/默认 :8443）")
+	listen := flag.String("listen", "", "监听地址（如 :8443；缺省取配置，-init 时随机生成 10000-65535）")
 	id := flag.String("id", "", "设备 ID（或环境变量 RTCTL_ID）")
 	token := flag.String("token", "", "设备 token（或环境变量 RTCTL_TOKEN）")
 	tlsCert := flag.String("tls-cert", "", "TLS 证书路径（与 -tls-key 同时提供则启用 WSS）")
@@ -328,9 +328,19 @@ func runMain() int {
 				return 1
 			}
 		}
-		c := cfg{listen: ":8443", id: hostnameOrDefault()}
+		// 默认随机端口：固定 8443 会被扫描器优先命中，也不利于多实例共存。
+		// 端口写入配置后即固定，重启不会变。
+		c := cfg{listen: "", id: hostnameOrDefault()}
 		if *listen != "" {
 			c.listen = *listen
+		} else {
+			addr, perr := randomListenAddr()
+			if perr != nil {
+				log.Printf("随机端口失败（%v），回退到 :8443；可用 -listen 显式指定", perr)
+				c.listen = ":8443"
+			} else {
+				c.listen = addr
+			}
 		}
 		if *id != "" {
 			c.id = *id
@@ -490,6 +500,8 @@ func runMain() int {
 }
 
 func loadRuntimeConfig(o runtimeOptions) (cfg, error) {
+	// 运行时兜底保持固定 :8443：端口一旦变化，已有的客户端连接信息和服务单元都会失效。
+	// 随机端口只用于 -init（写入配置后即固定）。
 	c := cfg{listen: ":8443"}
 	if loaded, err := loadConfig(o.configPath); err == nil {
 		c = loaded

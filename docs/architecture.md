@@ -172,7 +172,7 @@ rtctl 由两个二进制组成：
 |---|---|---|---|
 | agent | `-config` | `~/.rtctl/agent.conf` | 配置文件路径（查找顺序：`-config` > `~/.rtctl/agent.conf` > exe 同目录 > 当前目录；`-init` 默认写入 `~/.rtctl/agent.conf`） |
 | agent | `-init` | — | 生成配置（含随机 token）并打印连接信息 |
-| agent | `-listen` | `:8443` | 监听地址 |
+| agent | `-listen` | `-init` 时随机 10000-65535；运行时缺省 `:8443` | 监听地址。`-init` 默认随机端口（避开常见服务黑名单、检测占用），写入配置后固定，重启不变 |
 | agent | `-id` / `-token` | — | 设备编号/钥匙（或环境变量 `RTCTL_ID` / `RTCTL_TOKEN`） |
 | agent | `-tls-cert` / `-tls-key` | 空 | 两个都填 = 开加密（WSS） |
 | agent | `-ws-path` | `/ws` | WebSocket 路径，健康检查同步注册在对应前缀下 |
