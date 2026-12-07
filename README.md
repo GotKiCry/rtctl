@@ -135,7 +135,7 @@ sudo rt uninstall              # 默认保留配置和 token
 
 菜单分别显示管理脚本和 agent 二进制的版本。用 `rt status --no-print-token` 查看配置监听地址和实际监听地址。
 
-从 `v1.0.2-dev.9` 起，`rt sudo enable` 允许非 root agent 申请 sudo，`rt sudo disable` 关闭申请。是否授权、是否要求密码取决于目标机已有的 sudo 策略。旧版写入的免密规则可由管理员用 visudo 检查。已经以 root 身份运行的 agent 直接使用现有权限。执行管理命令时在前面加 `sudo` 不会改变 agent 的账号。
+从 `v1.0.2-dev.10` 起，远程提权是单开关两态隔离。root 安装的 agent 天然以 root 执行，无需申请。普通账号安装后，执行 `rt sudo enable` 写入免密规则（token 持有者即 root），`rt sudo disable` 删除规则恢复普通权限。执行管理命令时在前面加 `sudo` 不会改变 agent 的账号。
 
 ### 手工运行 agent
 

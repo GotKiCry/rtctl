@@ -148,7 +148,8 @@ func usage() {
 
 远程 sudo：
   目标机必须允许 sudo；交互执行需要确认，脚本执行需要 -confirm-sudo。
-  临时授权使用 -sudo -sudo-ask；公网或共享网络必须使用 wss://，否则 token 和 root 密码可能泄露。
+  免密授权：在目标机执行 rt sudo enable（写 NOPASSWD 规则，等价 root）。
+  临时授权使用 -sudo -sudo-ask，仅限 wss://；明文 ws 下会直接拒绝传输密码。
 `)
 }
 
@@ -281,8 +282,8 @@ func cmdExec(args []string) error {
 	rawCmd := sub.String("c", "", "原样命令字符串（不再拼接参数）")
 	sudo := sub.Bool("sudo", false, "请求 root 提权执行（需被控端已开启 -allow-sudo；交互下会向用户确认）")
 	confirmSudo := sub.Bool("confirm-sudo", false, "非交互场景下确认特权命令（等价于用户批准）")
-	sudoAsk := sub.Bool("sudo-ask", false, "临时提权：交互提示输入 root 密码（不依赖 sudoers 免密规则）")
-	sudoPwStdin := sub.Bool("sudo-password-stdin", false, "临时提权：从标准输入读取 root 密码（脚本调用用）")
+	sudoAsk := sub.Bool("sudo-ask", false, "临时提权：交互提示输入服务账号密码（需 wss://；不依赖 sudoers 免密规则）")
+	sudoPwStdin := sub.Bool("sudo-password-stdin", false, "临时提权：从标准输入读取服务账号密码（需 wss://；脚本调用用）")
 	sub.Parse(args)
 	rest := sub.Args()
 	if *token == "" || (*rawCmd == "" && len(rest) == 0) {
@@ -308,12 +309,18 @@ func cmdExec(args []string) error {
 			return errors.New("已取消远程 sudo 命令")
 		}
 	}
-	// 临时提权（临时授权）：当场读取 root 密码，随请求发给 agent，由 agent 用 `sudo -S` 使用。
+	// 临时提权（临时授权）：当场读取服务账号密码，随请求发给 agent，由 agent 用 `sudo -S` 使用。
 	// 永久授权则不需要密码：agent 侧 sudoers 有 NOPASSWD 规则时直接 `sudo -n` 成功。
+	//
+	// 密码只在 wss:// 下允许：明文 ws 会把密码暴露在网络上，等同于直接泄露。
+	// 注意 sudo 校验的是「服务账号自己的密码」，不是 root 的密码（除非 sudoers 配了 rootpw）。
 	sudoPw := ""
 	if *sudoAsk || *sudoPwStdin {
 		if !*sudo {
 			return errors.New("-sudo-ask 和 -sudo-password-stdin 必须与 -sudo 一起使用")
+		}
+		if strings.HasPrefix(serverURL, "ws://") {
+			return errors.New("明文 ws 连接下禁止传输密码：改用 wss://，或在目标机执行 rt sudo enable 配置免密规则")
 		}
 		if *sudoPwStdin {
 			b, rerr := io.ReadAll(os.Stdin)
@@ -323,9 +330,9 @@ func cmdExec(args []string) error {
 			sudoPw = strings.TrimRight(string(b), "\r\n")
 		} else {
 			if !term.IsTerminal(int(os.Stdin.Fd())) {
-				return errors.New("交互输入 root 密码需要终端；脚本请使用 -sudo-password-stdin")
+				return errors.New("交互输入密码需要终端；脚本请使用 -sudo-password-stdin")
 			}
-			fmt.Fprint(os.Stderr, "root 密码：")
+			fmt.Fprint(os.Stderr, "目标机服务账号密码（sudo 校验的是服务账号，不是 root）：")
 			b, rerr := term.ReadPassword(int(os.Stdin.Fd()))
 			fmt.Fprintln(os.Stderr)
 			if rerr != nil {
@@ -334,10 +341,7 @@ func cmdExec(args []string) error {
 			sudoPw = string(b)
 		}
 		if sudoPw == "" {
-			return errors.New("root 密码不能为空")
-		}
-		if strings.HasPrefix(serverURL, "ws://") {
-			fmt.Fprintln(os.Stderr, "⚠ 当前未启用 TLS，root 密码将明文传输")
+			return errors.New("密码不能为空")
 		}
 	}
 	var stdinData string

@@ -146,13 +146,15 @@ rtctl 由两个二进制组成：
 
 ### 5.3 远程 sudo 授权
 
-Linux agent 已经以 root 身份运行时，会以现有身份执行命令，并丢弃冗余的 sudo 密码。普通账号使用 `-sudo` 需要满足以下条件：
+单开关两态权限隔离。Linux agent 以 root 身份运行时，命令直接以 root 执行（`os.Geteuid() == 0` 时丢弃 sudo 标志），无需 sudoers，开关无意义。普通账号需要满足以下条件：
 
 1. **agent 配置**：`allow_sudo = true`，默认关闭；
 2. **客户端确认**：交互终端需要 y/N 确认，程序调用必须显式指定 `-confirm-sudo`；
-3. **目标机授权**：操作系统的 sudo 策略允许该服务账号执行相应操作。
+3. **目标机授权**：`rt sudo enable` 写入 `/etc/sudoers.d/rtctl-agent`（`<账号> ALL=(ALL) NOPASSWD: ALL`，经 `visudo -cf` 校验），agent 使用 `sudo -n` 直接提权。
 
-管理命令 `rt sudo enable` 和 `rt sudo disable` 设置请求开关。系统已有免密授权时，agent 使用 `sudo -n`。需要密码时，客户端使用 `-sudo-ask` 或 `-sudo-password-stdin`，agent 通过 `sudo -S` 读取。传输密码应启用 TLS。
+`rt sudo disable` 物理删除该 sudoers 文件，OS 层不再留免密通道。enable/disable 均强制重渲染服务单元（`NoNewPrivileges` 同步为 no/yes），不依赖状态比较。
+
+密码路径（`-sudo-ask` / `-sudo-password-stdin`）仅在 `wss://` 下可用，明文 ws 直接拒绝——密码在明文网络上等同泄露。密码校验的是**服务账号自己的密码**，不是 root 密码（除非 sudoers 配了 `Defaults rootpw`）。
 
 ### 5.4 超时行为
 

@@ -1717,9 +1717,9 @@ health_check() {
 # ---------------------------------------------------------------------------
 print_sudo_guide() {
     say ''
-    info '远程 sudo（默认关闭）'
-    hint "允许申请权限：$RT_NAME sudo enable    请求由本机 sudo 策略审批"
-    hint "关闭授权：$RT_NAME sudo disable"
+    info '远程 root 提权（默认关闭）'
+    hint "开启：$RT_NAME sudo enable    写免密规则，token 持有者即 root"
+    hint "关闭：$RT_NAME sudo disable   删除免密规则，恢复普通账号权限"
 }
 
 print_proxy_hint() {
@@ -2894,26 +2894,114 @@ cmd_token() {
 }
 
 # ---------------------------------------------------------------------------
-# sudo：允许 agent 请求已有的 OS 权限
+# sudo：单开关两态权限隔离
+#   root 安装  -> agent 已是 root，天然全权限，开关无意义（不写 sudoers）
+#   普通用户   -> enable 写 NOPASSWD sudoers（等价 root），disable 物理删除
 # ---------------------------------------------------------------------------
+# write_sudoers PATH CONTENT —— 写入 sudoers 规则。
+# 必须有 visudo 校验：语法错误会让全系统 sudo 失效，宁可拒绝写入。
+write_sudoers() {
+    _rt_ws_target=$1
+    _rt_ws_content=$2
+    if ! have visudo; then
+        die "$EX_FAIL" "缺少 visudo：拒绝在无法校验语法的情况下写 sudoers（语法错误会让全系统 sudo 失效）"
+    fi
+    rt_tmpfile
+    _rt_ws_tmp=$RT_TMPFILE
+    printf '%s\n' "$_rt_ws_content" >"$_rt_ws_tmp"
+    if ! as_root visudo -cf "$_rt_ws_tmp" >/dev/null 2>&1; then
+        rm -f "$_rt_ws_tmp" 2>/dev/null || true
+        die "$EX_FAIL" "sudoers 语法校验失败（visudo -cf），已放弃写入"
+    fi
+    if ! atomic_put "$_rt_ws_tmp" "$_rt_ws_target" 0440 root:root; then
+        rm -f "$_rt_ws_tmp" 2>/dev/null || true
+        die "$EX_FAIL" "写入 sudoers 失败：$_rt_ws_target"
+    fi
+    rm -f "$_rt_ws_tmp" 2>/dev/null || true
+    detail "已写入 $_rt_ws_target（0440 root:root，visudo 校验通过）"
+}
+
+# apply_sudo_state VALUE —— 把 allow_sudo 与服务单元同步到目标状态。
+# 刻意绕开 config_saved()：它只在状态“变化”时才重渲染单元，
+# 重复执行 enable/disable 会跳过重渲染，NoNewPrivileges 永远停在 yes，
+# sudo 被内核拦死（这正是 sudo_denied 的根因之一）。
+apply_sudo_state() {
+    _rt_as_value=$1
+    conf_set_key allow_sudo "$_rt_as_value"
+    case "$_rt_as_value" in true|TRUE|True|1) RT_ALLOW_SUDO_STATE=1 ;; *) RT_ALLOW_SUDO_STATE=0 ;; esac
+    RT_LISTEN_STATE=$(conf_read_key listen)
+    RT_LISTEN_STATE=${RT_LISTEN_STATE:-:8443}
+    RT_PORT_STATE=$(port_from_listen "$RT_LISTEN_STATE")
+    RT_WS_PATH_STATE=$(conf_read_key ws_path)
+    RT_WS_PATH_STATE=${RT_WS_PATH_STATE:-/ws}
+    RT_TLS_CERT_STATE=$(conf_read_key tls_cert)
+    RT_TLS_KEY_STATE=$(conf_read_key tls_key)
+    RT_TLS_ENABLED=false
+    if [ -n "$RT_TLS_CERT_STATE" ] && [ -n "$RT_TLS_KEY_STATE" ]; then RT_TLS_ENABLED=true; fi
+    install_service_unit && svc_daemon_reload || die "$EX_SERVICE" '服务单元更新失败'
+    state_write
+    cmd_restart
+}
+
 cmd_sudo() {
     _rt_sd_sub=${RT_SUB:-status}
     state_require
     case "$_rt_sd_sub" in
         enable|temp|disable)
             if [ "$_rt_sd_sub" = disable ]; then _rt_sd_value=false; else _rt_sd_value=true; fi
-            conf_set_key allow_sudo "$_rt_sd_value"
-            RT_RESTART=1
-            config_saved
-            ok "sudo 请求设置已应用：$_rt_sd_value"
+            # agent 已以 root 运行：无需（也不应）写 sudoers。
+            if [ "$RT_RUN_USER" = root ]; then
+                if [ "$_rt_sd_sub" = disable ]; then
+                    ok '服务已使用 root 身份，命令始终以 root 执行；无需关闭提权'
+                else
+                    ok '服务已使用 root 身份，命令始终以 root 执行；无需申请提权'
+                fi
+                hint "当前服务账号：$RT_RUN_USER（root 权限来自服务身份，不经过 sudo）"
+                log_line "action=sudo.$_rt_sd_sub result=skipped run_user=root"
+                return 0
+            fi
+            if [ "$_rt_sd_sub" = disable ]; then
+                if [ -f "$RT_SUDOERS_AGENT" ]; then
+                    as_root rm -f "$RT_SUDOERS_AGENT" || die "$EX_FAIL" "删除 $RT_SUDOERS_AGENT 失败"
+                    detail "已删除 $RT_SUDOERS_AGENT"
+                fi
+                apply_sudo_state false
+                ok '已关闭远程提权：sudoers 规则已删除，agent 不再接受 sudo 请求'
+                log_line 'action=sudo.disable result=ok'
+            else
+                warn "开启后，任何持有本机 token 的人都能免密码获得 root（等价 root 通道）"
+                if [ "$RT_YES" != 1 ]; then
+                    if ! ask_yn '确认开启远程 root 提权？' 'n'; then say '已取消'; return 0; fi
+                fi
+                write_sudoers "$RT_SUDOERS_AGENT" "$RT_RUN_USER ALL=(ALL) NOPASSWD: ALL"
+                apply_sudo_state true
+                ok "已开启远程 root 提权：$RT_RUN_USER 可免密 sudo（token 持有者即 root）"
+                hint "控制端：rtctl -server <地址> exec -token <token> -sudo -confirm-sudo -c 'systemctl restart nginx'"
+                if [ "${RT_TLS_ENABLED:-false}" != true ]; then
+                    warn '当前未启用 TLS：token 与 root 命令在网络上明文传输，隔离能力受限'
+                    hint "建议执行 $RT_NAME install --tls-generate 启用加密"
+                fi
+                log_line 'action=sudo.enable result=ok'
+            fi
             ;;
         status)
             say "服务账号   : $RT_RUN_USER"
             say "允许申请 sudo : $(conf_read_key allow_sudo)"
             if [ "$RT_RUN_USER" = root ]; then
-                hint '服务已使用 root 身份，无需申请 sudo'
+                hint '服务已使用 root 身份，命令始终以 root 执行，无需申请 sudo'
+            elif [ -f "$RT_SUDOERS_AGENT" ]; then
+                warn "免密规则已启用：$RT_SUDOERS_AGENT（token 持有者即 root）"
+                hint "关闭：$RT_NAME sudo disable"
             else
-                hint '普通命令使用服务账号权限。sudo 请求由本机 sudo 策略审批。'
+                hint "开启：$RT_NAME sudo enable    关闭：$RT_NAME sudo disable"
+            fi
+            if [ "$RT_INIT" = systemd ] && [ -f "$RT_UNIT" ]; then
+                _rt_sd_nnp=$(sed -n 's/^NoNewPrivileges=//p' "$RT_UNIT" 2>/dev/null | head -n1 || printf '?')
+                if [ "$_rt_sd_nnp" = yes ] && [ "$(conf_read_key allow_sudo)" = true ]; then
+                    warn "unit 仍是 NoNewPrivileges=yes：sudo 会被内核拦截，请重跑 $RT_NAME sudo enable"
+                else
+                    detail "NoNewPrivileges=$_rt_sd_nnp"
+                fi
             fi
             ;;
         *)
@@ -3102,18 +3190,26 @@ cmd_doctor() {
     case "$_rt_dc_as" in
         true|TRUE|True|1)
             doctor_warn "allow_sudo=true：允许已认证的客户端向本机申请 sudo"
-            if [ -f "$RT_SUDOERS_AGENT" ]; then doctor_warn "$RT_SUDOERS_AGENT 存在（永久授权，等价 root 通道）"; else doctor_ok "未写 sudoers（临时授权形态）"; fi
+            if [ "$RT_RUN_USER" = root ]; then
+                doctor_ok "服务以 root 运行，命令直接以 root 执行（不经过 sudo）"
+            elif [ -f "$RT_SUDOERS_AGENT" ]; then
+                doctor_warn "$RT_SUDOERS_AGENT 存在（免密规则，等价 root 通道）"
+            else
+                doctor_bad "allow_sudo=true 但缺少 $RT_SUDOERS_AGENT：sudo -n 会因无免密规则被拒，请重跑 $RT_NAME sudo enable"
+            fi
             if [ -f "${RT_UNIT:-}" ]; then
                 if grep -q '^NoNewPrivileges=yes' "$RT_UNIT" 2>/dev/null; then
-                    doctor_bad "allow_sudo=true 但 unit 里 NoNewPrivileges=yes：sudo 会被拦（重跑 $RT_NAME sudo enable）"
+                    doctor_bad "unit 里 NoNewPrivileges=yes：sudo 会被内核拦截，请重跑 $RT_NAME sudo enable（会强制重渲染单元）"
+                else
+                    doctor_ok "unit NoNewPrivileges=no（sudo 可提权）"
                 fi
             fi
             ;;
         *)
             if [ -f "$RT_SUDOERS_AGENT" ]; then
-                doctor_warn "请管理员检查旧版免密配置 $RT_SUDOERS_AGENT"
+                doctor_bad "allow_sudo=false 但 $RT_SUDOERS_AGENT 仍在：免密 root 通道未关闭，请重跑 $RT_NAME sudo disable"
             else
-                doctor_ok "提权关闭（allow_sudo=false）"
+                doctor_ok "提权关闭（allow_sudo=false，无免密规则）"
             fi
             ;;
     esac
@@ -3669,7 +3765,7 @@ resolve_scope() {
         _rt_account_home=$(getent passwd "$_rt_login" | cut -d: -f6)
         if [ "$RT_SCOPE" = user ] || { [ -z "$RT_SCOPE" ] && [ -f "$_rt_account_home/.local/state/rtctl/install.env" ]; }; then
             case "$RT_SCOPE:$RT_CMD" in
-                user:uninstall|user:stop|user:disable|user:config|user:status|user:version) : ;;
+                user:uninstall|user:stop|user:disable|user:config|user:status|user:version|user:sudo) : ;;
                 *) die "$EX_CONFLICT" '发现旧系统服务。请选择要保留的实例，使用 --scope system 或 --scope user 卸载另一份后重试。' ;;
             esac
         else

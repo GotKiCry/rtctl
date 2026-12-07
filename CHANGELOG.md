@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 远程提权改为单开关两态隔离：root 安装的 agent 天然以 root 执行，无需申请；普通账号安装需执行 `rt sudo enable` 写入免密规则才获得 root，`rt sudo disable` 物理删除规则并恢复普通权限。
 ### Added
 
 - `rt` 菜单新增配置入口，支持改端口并重启、查看和编辑配置。状态页区分配置监听与进程监听。
@@ -14,6 +17,12 @@
 - 安装和升级支持 `--dev` 选择 GitHub 预发行版，`--stable` 切回稳定渠道，`--release TAG` 可固定测试版本。
 
 ### Fixed
+
+- 修复 `rt sudo enable` 重复执行时无法放开提权：`config_saved()` 只在状态变化时重渲染服务单元，重复 enable 会跳过重渲染，`NoNewPrivileges=yes` 始终拦截 sudo。enable/disable 现强制重渲染单元。
+- 修复 `rt doctor` 建议"重跑 `rt sudo enable`"修复 `NoNewPrivileges=yes` 无效：该建议本身是空操作。现分别检查 sudoers 规则与服务单元权限位是否一致。
+- 修复存在旧系统级安装时 `rt sudo enable` 直接退出：`resolve_scope()` 的命令白名单缺少 `sudo`。
+- 修复客户端 `-sudo-ask` 提示"root 密码"但 sudo 实际校验服务账号密码导致的持续拒绝；提示文案改为服务账号密码。
+- 明文 `ws://` 连接下 `-sudo-ask` / `-sudo-password-stdin` 从警告改为直接拒绝，避免密码在网络上裸奔。
 
 - Linux 新安装使用登录账号的用户级服务。共享管理入口让 `rt` 和 `sudo rt` 操作同一份配置。远程 sudo 开关只允许请求权限，agent 已是 root 时直接执行。
 
