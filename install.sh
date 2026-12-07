@@ -364,6 +364,31 @@ selinux_restorecon() {
     fi
 }
 
+# 原子落盘（强制 root）：用于写 /etc/sudoers.d 等系统路径。
+# atomic_put 走 priv()，user scope 非 root 时不提权，写系统目录必然 Permission denied。
+atomic_put_root() {
+    _rt_ar_src=$1
+    _rt_ar_dst=$2
+    _rt_ar_mode=$3
+    _rt_ar_owner=${4:-}
+    _rt_ar_dir=$(dirname "$_rt_ar_dst")
+    as_root mkdir -p "$_rt_ar_dir" || return 1
+    _rt_ar_tmp=$(as_root mktemp "$_rt_ar_dir/.rt.XXXXXX") || return 1
+    if ! as_root cp "$_rt_ar_src" "$_rt_ar_tmp"; then
+        as_root rm -f "$_rt_ar_tmp" 2>/dev/null || true
+        return 1
+    fi
+    as_root chmod "$_rt_ar_mode" "$_rt_ar_tmp" || true
+    if [ -n "$_rt_ar_owner" ]; then
+        as_root chown "$_rt_ar_owner" "$_rt_ar_tmp" || true
+    fi
+    if ! as_root mv -f "$_rt_ar_tmp" "$_rt_ar_dst"; then
+        as_root rm -f "$_rt_ar_tmp" 2>/dev/null || true
+        return 1
+    fi
+    return 0
+}
+
 # 原子落盘：目标同目录 mktemp -> chmod/chown -> mv -f
 atomic_put() {
     _rt_ap_src=$1
@@ -2913,7 +2938,7 @@ write_sudoers() {
         rm -f "$_rt_ws_tmp" 2>/dev/null || true
         die "$EX_FAIL" "sudoers 语法校验失败（visudo -cf），已放弃写入"
     fi
-    if ! atomic_put "$_rt_ws_tmp" "$_rt_ws_target" 0440 root:root; then
+    if ! atomic_put_root "$_rt_ws_tmp" "$_rt_ws_target" 0440 root:root; then
         rm -f "$_rt_ws_tmp" 2>/dev/null || true
         die "$EX_FAIL" "写入 sudoers 失败：$_rt_ws_target"
     fi
